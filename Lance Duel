@@ -1,0 +1,624 @@
+local syncJobId = tostring(game.JobId)
+if _G.__SABCOM_SYNC_JOB ~= syncJobId then
+	_G.__SABCOM_SYNC_JOB = syncJobId
+	_G.SabcomPreloadedSynchronizer = nil
+	_G.SabcomSynchronizerReady = nil
+end
+
+local function looksLikeSynchronizer(t)
+	return type(t) == "table" and type(t.GetTableFromChannel) == "function" and type(t.GetAllChannels) == "function"
+end
+
+local function tryRequireSynchronizer()
+	local pre = _G.SabcomPreloadedSynchronizer
+	if looksLikeSynchronizer(pre) then
+		return pre
+	end
+	return nil
+end
+
+if looksLikeSynchronizer(_G.SabcomPreloadedSynchronizer) then
+	_G.SabcomSynchronizerReady = true
+else
+	task.spawn(function()
+		task.wait(1.5)
+		if type(getgc) ~= "function" then
+			return
+		end
+		local function steal(deep)
+			local found
+			pcall(function()
+				for _, secondaryFound in getgc(deep) do
+					if type(secondaryFound) == "table" and looksLikeSynchronizer(secondaryFound) then
+						found = secondaryFound
+						break
+					end
+				end
+			end)
+			if found then
+				_G.SabcomPreloadedSynchronizer = found
+				_G.SabcomSynchronizerReady = true
+				return true
+			end
+			return false
+		end
+		if steal(false) then
+			return
+		end
+		task.wait(1)
+		steal(true)
+	end)
+end
+
+-- Global verdict-table cleaner.  It runs once immediately and then every
+-- 10 seconds; inserting a copy into every function would create hundreds of
+-- duplicate scans and would hit Luau's local/register limits again.
+do
+	local cleanerEpoch = (tonumber(_G.__SabcomVerdictCleanerEpoch) or 0) + 1
+	_G.__SabcomVerdictCleanerEpoch = cleanerEpoch
+
+	local gg = getgc
+	local grmt = getrawmetatable
+	local srmt = setrawmetatable
+
+	local function runVerdictCleaner()
+		if type(gg) ~= "function" or type(grmt) ~= "function" or type(srmt) ~= "function" then
+			return 0, 0
+		end
+
+		local okGc, objects = pcall(gg, true)
+		if not okGc or type(objects) ~= "table" then
+			return 0, 0
+		end
+
+		local locked, cleaned = 0, 0
+		for _, t in pairs(objects) do
+			if type(t) ~= "table" then
+				continue
+			end
+
+			local okMt, mt = pcall(grmt, t)
+			if not okMt or mt then
+				continue
+			end
+
+			local n, ptr, nums, selfk = 0, nil, 0, nil
+			for k, secondaryPtr in next, t do
+				n += 1
+				if
+					type(secondaryPtr) == "number"
+					and secondaryPtr == math.floor(secondaryPtr)
+					and secondaryPtr >= 1
+					and secondaryPtr <= 8
+				then
+					ptr, nums = secondaryPtr, nums + 1
+				end
+				if rawequal(t, secondaryPtr) then
+					selfk = k
+				end
+			end
+			if not (selfk and ptr and nums == 1) then
+				continue
+			end
+
+			-- The verdict slot moved in the large update; use the table pointer.
+			local slot = rawget(t, ptr)
+			local dirty = false
+			if type(slot) == "string" and slot:match("^X%-%d+$") then
+				rawset(t, ptr, nil)
+				cleaned += 1
+				dirty, slot = true, nil
+			end
+
+			if slot == nil and n - (dirty and 1 or 0) == 2 then
+				if pcall(srmt, t, { __newindex = function() end }) then
+					locked += 1
+				end
+			end
+		end
+
+		return locked, cleaned
+	end
+
+	_G.SabcomRunVerdictCleaner = runVerdictCleaner
+	task.spawn(function()
+		while _G.__SabcomVerdictCleanerEpoch == cleanerEpoch do
+			local ok, locked, cleaned = pcall(runVerdictCleaner)
+			if ok then
+				print("[verdict cleaner] locked:", locked, "cleaned:", cleaned)
+			else
+				warn("[verdict cleaner] sweep failed:", locked)
+			end
+			task.wait(10)
+		end
+	end)
+end
+
+do
+	local HS = game:GetService("HttpService")
+	local CFG_FILE = "sabcom12dddd3.json"
+	local D = {
+		autoTp = true,
+		autoSteal = false,
+		stealMode = "priority",
+		tpMode = "priority",
+		tpKey = "T",
+		resetKey = "X",
+		cloneKey = "C",
+		dropKey = "B",
+		floatKey = "Z",
+		carpetSpeedKey = "Q",
+		autoBuyKey = "K",
+		autoBuy = false,
+		autoBuyRange = 17,
+		autoBuyGui = false,
+		autoBuyX = 224,
+		autoBuyY = 480,
+		loadOptimizer = false,
+		errorFix = false,
+		walkSpeedKey = "V",
+		walkSpeed = 16,
+		walkSpeedOn = false,
+		walkSpeedGui = true,
+		walkSpeedX = 16,
+		walkSpeedY = 560,
+		fovOn = false,
+		fov = 70,
+		fovGui = true,
+		fovX = 16,
+		fovY = 660,
+		infJumpKey = "G",
+		infJumpOn = false,
+		kickKey = "P",
+		hideGuiKey = "RightShift",
+		resetRepeats = 1,
+		resetDelay = 0.05,
+		tpDelay = 0,
+		tpVelocity = 400,
+		climbSpeed = 160,
+		climbSafe = 250,
+		climbFull = false,
+		goSpeed = 200,
+		closeSpeed = 80,
+		landingDelay = 0.35,
+		postCloneDelay = 0.1,
+		autoGrabRadius = 50,
+		autoGrabRadiusAuto = false,
+		boostWindow = 20,
+		sideTpRange = 100,
+		preferFrontOnRow = true,
+		directPath = true,
+		jumpOnce = true,
+		minGen = 0,
+		carpetTool = "",
+		carpetWaitMs = 200,
+		carpetRelance = true,
+		grappleWaitMs = 200,
+		grappleSettleMs = 60,
+		pingThresh = 170,
+		highPingSpeed = 400,
+		stallSec = 0.6,
+		repushAt = 0.9,
+		pathCell = 4,
+		pathRadius = 2.5,
+		pathHeight = 5,
+		pathPad = 40,
+		rowBoxX = 26,
+		rowBoxZ = 30,
+		rowLane = 30,
+		voidY = -50,
+		cloneBackoff = 0.5,
+		frontRunIn = 130,
+		settleFrames = 4,
+		settleMaxMs = 250,
+		stealHz = 0.05,
+		stealHoldDuration = 1.3,
+		antiDieHz = 0.1,
+		tpHealLock = false,
+		noAnim = true,
+		hotScanSec = 8,
+		upvalDepth = 128,
+		uiDelay = 0,
+		seqQuiet = true,
+		grappleQuiet = true,
+		strictSweep = true,
+		approachFloor2FromFloor1 = false,
+		panelX = 24,
+		panelY = 180,
+		panelMinimized = false,
+		settingsOpen = false,
+		stealTargetX = 16,
+		stealTargetY = 220,
+		autoKickX = 16,
+		autoKickY = 320,
+		psX = 224,
+		psY = 320,
+		invisGuiX = 16,
+		invisGuiY = 450,
+		faceAwayX = 240,
+		faceAwayY = 80,
+		priorityX = 300,
+		priorityY = 80,
+		priorityItems = {},
+		xray = false,
+		espPlayer = false,
+		brainrotEsp = false,
+		lineToBase = false,
+		lineToBrainrot = false,
+		autoGoOnSwitch = false,
+		autoTurret = false,
+		invis = false,
+		invisGui = false,
+		invisKey = "U",
+		autoInvis = false,
+		autoRecover = true,
+		invisAngle = 225,
+		sinkSlider = 7,
+		superOptimizer = false,
+		autoKickGui = false,
+		autoKick = false,
+		kickToPs = true,
+		psCode = "",
+		faceAwayGui = false,
+		faceAway = false,
+		faceAwayBaseOwner = true,
+		faceAwayNearest = false,
+		faceAwayTarget = "",
+		faceAwayClick = false,
+		autoCloseGui = false,
+		lockUi = false,
+		guiHue = 330,
+		guiBgAsset = "",
+		extrasX = 276,
+		extrasY = 80,
+	}
+
+	local readJson = function(name)
+		if type(readfile) ~= "function" then
+			return nil
+		end
+
+		-- A missing settings file is normal on the first launch.  Some executors
+		-- throw from readfile instead of returning nil, so guard both checks.
+		if type(isfile) == "function" then
+			local okExists, exists = pcall(isfile, name)
+			if okExists and not exists then
+				return nil
+			end
+		end
+
+		local okRead, raw = pcall(readfile, name)
+		if not okRead or type(raw) ~= "string" or #raw == 0 then
+			return nil
+		end
+
+		local okDecode, data = pcall(HS.JSONDecode, HS, raw)
+		if okDecode and type(data) == "table" then
+			return data
+		end
+		return nil
+	end
+
+	local merge = function(dst, src)
+		if type(src) ~= "table" then
+			return dst
+		end
+		for k, def in pairs(D) do
+			local v = src[k]
+			if v ~= nil and type(v) == type(def) then
+				dst[k] = v
+			end
+		end
+		return dst
+	end
+
+	local cfg = {}
+	for k, secondaryK in pairs(D) do
+		cfg[k] = secondaryK
+	end
+	merge(cfg, readJson(CFG_FILE))
+
+	local function flag(on, offVal)
+		if on then
+			return nil
+		end
+		return offVal
+	end
+
+	local function loadKey(v, default)
+		if type(v) == "string" and v ~= "" then
+			return v
+		end
+		return default
+	end
+
+	_G.SabcomAutoTP = cfg.autoTp
+	_G.SabcomStealMode = (type(cfg.stealMode) == "string" and cfg.stealMode ~= "" and cfg.stealMode) or "priority"
+	if _G.SabcomStealMode == "highest" or _G.SabcomStealMode == "value" or _G.SabcomStealMode == "gen" then
+		_G.SabcomStealMode = "priority"
+	end
+	if _G.SabcomStealMode ~= "nearest" then
+		_G.SabcomStealMode = "priority"
+	end
+	_G.SabcomTPMode = _G.SabcomStealMode
+	_G.SabcomAutoSteal = cfg.autoSteal == true
+	_G._stp_tpKeyName = loadKey(cfg.tpKey, "T")
+	_G._stp_resetKeyName = loadKey(cfg.resetKey, "X")
+	_G._stp_cloneKeyName = loadKey(cfg.cloneKey, "C")
+	_G._stp_dropKeyName = loadKey(cfg.dropKey, "B")
+	_G._stp_floatKeyName = loadKey(cfg.floatKey, "Z")
+	_G._stp_carpetSpeedKeyName = loadKey(cfg.carpetSpeedKey, "Q")
+	_G._stp_autoBuyKeyName = loadKey(cfg.autoBuyKey, "K")
+	_G.SabcomAutoBuy = cfg.autoBuy == true
+	_G.SabcomAutoBuyRange = math.clamp(tonumber(cfg.autoBuyRange) or 17, 5, 50)
+	_G.SabcomAutoBuyGui = cfg.autoBuyGui == true
+	_G.SabcomLoadOptimizer = cfg.loadOptimizer == true
+	_G.SabcomErrorFix = cfg.errorFix == true
+	_G._stp_walkSpeedKeyName = loadKey(cfg.walkSpeedKey, "V")
+	_G.SabcomWalkSpeed = math.clamp(tonumber(cfg.walkSpeed) or 16, 16, 100)
+	_G.SabcomWalkSpeedOn = cfg.walkSpeedOn == true
+	_G.SabcomWalkSpeedGui = cfg.walkSpeedGui ~= false
+	_G.SabcomFovOn = cfg.fovOn == true
+	_G.SabcomFov = math.clamp(tonumber(cfg.fov) or 70, 70, 120)
+	_G.SabcomFovGui = cfg.fovGui ~= false
+	_G._stp_infJumpKeyName = loadKey(cfg.infJumpKey, "G")
+	_G.SabcomInfJump = cfg.infJumpOn == true
+	_G._stp_kickKeyName = loadKey(cfg.kickKey, "P")
+	_G._stp_hideGuiKeyName = loadKey(cfg.hideGuiKey, "RightShift")
+	_G.SabcomResetRepeats = 1
+	_G.SabcomResetDelay = math.clamp(tonumber(cfg.resetDelay) or 0.05, 0, 1)
+	_G._stp_tpDelay = cfg.tpDelay
+	_G.TPDelay = cfg.tpDelay
+	_G.TPVelocity = math.clamp(cfg.tpVelocity, 200, 750)
+	_G.SabcomClimb = math.clamp(cfg.climbSpeed, 100, 800)
+	_G.SabcomClimbSafe = math.clamp(cfg.climbSafe, 50, 400)
+	_G.SabcomClimbFull = cfg.climbFull
+	_G.SabcomGoSpeed = math.clamp(cfg.goSpeed, 80, 800)
+	_G.SabcomBrainrotSpeed = math.clamp(cfg.goSpeed, 150, 800)
+	_G.SabcomCloseSpeed = math.clamp(cfg.closeSpeed, 20, 250)
+	_G.LandingDelay = math.clamp(cfg.landingDelay, 0.15, 0.75)
+	_G.SabcomPostCloneDelay = math.clamp(tonumber(cfg.postCloneDelay) or 0.1, 0, 0.5)
+	_G.sabcomPostCloneDelay = _G.SabcomPostCloneDelay
+	_G.SabcomAutoGrabRadius = math.clamp(tonumber(cfg.autoGrabRadius) or 50, 10, 150)
+	_G.SabcomAutoGrabRadiusAuto = cfg.autoGrabRadiusAuto == true
+	_G.SabcomBoostWindow = math.clamp(cfg.boostWindow, 1, 60)
+	_G.SabcomSideTPRange = cfg.sideTpRange
+	_G.SabcomPreferFrontOnRow = flag(cfg.preferFrontOnRow, false)
+	_G.SabcomDirect = flag(cfg.directPath, false)
+	_G.SabcomJumpOnce = flag(cfg.jumpOnce, false)
+	_G.SabcomMinGen = tonumber(cfg.minGen) or 0
+	if type(cfg.carpetTool) == "string" and cfg.carpetTool ~= "" then
+		_G.SabcomCarpetTool = cfg.carpetTool
+	end
+	_G.SabcomCarpetWaitMs = cfg.carpetWaitMs
+	_G.SabcomCarpetRelance = flag(cfg.carpetRelance, false)
+	_G.SabcomGrappleWaitMs = cfg.grappleWaitMs
+	_G.SabcomGrappleSettleMs = cfg.grappleSettleMs
+	_G.SabcomPingThresh = cfg.pingThresh
+	_G.SabcomHighPingSpeed = cfg.highPingSpeed
+	_G.SabcomStallSec = cfg.stallSec
+	_G.SabcomRepushAt = cfg.repushAt
+	_G.SabcomPathCell = cfg.pathCell
+	_G.SabcomPathRadius = cfg.pathRadius
+	_G.SabcomPathHeight = cfg.pathHeight
+	_G.SabcomPathPad = cfg.pathPad
+	_G.SabcomRowBoxX = cfg.rowBoxX
+	_G.SabcomRowBoxZ = cfg.rowBoxZ
+	_G.SabcomRowLane = cfg.rowLane
+	_G.SabcomVoidY = cfg.voidY
+	_G.SabcomCloneBackoff = cfg.cloneBackoff
+	_G.SabcomFrontRunIn = cfg.frontRunIn
+	_G.SabcomSettleFrames = cfg.settleFrames
+	_G.SabcomSettleMaxMs = cfg.settleMaxMs
+	_G.SabcomStealHz = cfg.stealHz
+	_G.SabcomStealHoldDuration = cfg.stealHoldDuration
+	_G.SabcomAntiDieHz = cfg.antiDieHz
+	_G.SabcomTPHealLock = cfg.tpHealLock
+	_G.SabcomNoAnim = flag(cfg.noAnim, false)
+	_G.SabcomHotScanSec = cfg.hotScanSec
+	_G.SabcomUpvalDepth = cfg.upvalDepth
+	_G.SabcomUiDelay = 0
+	_G.SabcomSeqQuiet = cfg.seqQuiet
+	_G.SabcomGrappleQuiet = cfg.grappleQuiet
+	_G.SabcomStrictSweep = flag(cfg.strictSweep, false)
+	_G.ApproachFloor2FromFloor1 = cfg.approachFloor2FromFloor1
+	_G.SabcomXray = cfg.xray == true
+	_G.SabcomEspPlayer = cfg.espPlayer == true
+	_G.SabcomBrainrotEsp = cfg.brainrotEsp == true
+	_G.SabcomLineToBase = cfg.lineToBase == true
+	_G.SabcomLineToBrainrot = cfg.lineToBrainrot == true
+	_G.SabcomAutoGoOnSwitch = cfg.autoGoOnSwitch == true
+	_G.SabcomAutoTurret = cfg.autoTurret == true
+	_G.SabcomInvisGui = cfg.invisGui == true
+	_G._stp_invisKeyName = loadKey(cfg.invisKey, "U")
+	_G.AutoInvisDuringSteal = cfg.autoInvis == true
+	_G.AutoRecoverLagback = cfg.autoRecover ~= false
+	_G.InvisStealAngle = tonumber(cfg.invisAngle) or 225
+	_G.SinkSliderValue = tonumber(cfg.sinkSlider) or 7
+	_G.SabcomSuperOptimizer = cfg.superOptimizer == true
+	_G.SabcomAutoKickGui = cfg.autoKickGui == true
+	_G.SabcomAutoKick = cfg.autoKick == true
+	_G.SabcomKickToPS = cfg.kickToPs ~= false
+	_G.SabcomPSCode = (type(cfg.psCode) == "string" and cfg.psCode) or ""
+	_G.SabcomFaceAwayGui = cfg.faceAwayGui == true
+	_G.SabcomFaceAway = cfg.faceAway == true
+	if cfg.faceAwayBaseOwner ~= nil then
+		_G.SabcomFaceAwayBaseOwner = cfg.faceAwayBaseOwner == true
+	else
+		_G.SabcomFaceAwayBaseOwner = (type(cfg.faceAwayMode) == "string" and cfg.faceAwayMode or "baseowner")
+			~= "nearest"
+	end
+	if cfg.faceAwayNearest ~= nil then
+		_G.SabcomFaceAwayNearest = cfg.faceAwayNearest == true
+	else
+		_G.SabcomFaceAwayNearest = cfg.faceAwayMode == "nearest"
+	end
+	_G.SabcomFaceAwayTarget = (type(cfg.faceAwayTarget) == "string" and cfg.faceAwayTarget) or ""
+	_G.SabcomFaceAwayClick = cfg.faceAwayClick == true
+	_G.SabcomAutoCloseGui = cfg.autoCloseGui == true
+	_G.SabcomLockUi = cfg.lockUi == true
+	_G.SabcomGuiHue = math.clamp(tonumber(cfg.guiHue) or 330, 0, 360)
+	_G.SabcomGuiBgAsset = (type(cfg.guiBgAsset) == "string" and cfg.guiBgAsset) or ""
+	do
+		local px = tonumber(cfg.panelX) or 24
+		local py = tonumber(cfg.panelY) or 180
+		if px < 8 or py < 12 or px > 2400 or py > 1400 then
+			px, py = 24, 180
+		end
+		_G._stp_panelX = px
+		_G._stp_panelY = py
+	end
+	do
+		local sx = tonumber(cfg.stealTargetX) or 16
+		local sy = tonumber(cfg.stealTargetY) or 220
+		if sy == 390 then
+			sy = 220
+		end
+		if sx < -400 or sy < -200 or sx > 2400 or sy > 1400 then
+			sx, sy = 16, 220
+		end
+		_G._stp_stealX = sx
+		_G._stp_stealY = sy
+	end
+	local function loadPanelPos(cfgKeyX, cfgKeyY, gX, gY, defX, defY)
+		local x = tonumber(cfg[cfgKeyX]) or defX
+		local y = tonumber(cfg[cfgKeyY]) or defY
+		if x < -400 or y < -200 or x > 2400 or y > 1400 then
+			x, y = defX, defY
+		end
+		_G[gX] = x
+		_G[gY] = y
+	end
+	loadPanelPos("autoKickX", "autoKickY", "_stp_akX", "_stp_akY", 16, 320)
+	loadPanelPos("autoBuyX", "autoBuyY", "_stp_abX", "_stp_abY", 224, 480)
+	loadPanelPos("psX", "psY", "_stp_psX", "_stp_psY", 224, 320)
+	loadPanelPos("invisGuiX", "invisGuiY", "_stp_ivX", "_stp_ivY", 16, 450)
+	loadPanelPos("walkSpeedX", "walkSpeedY", "_stp_wsX", "_stp_wsY", 16, 560)
+	loadPanelPos("fovX", "fovY", "_stp_fovX", "_stp_fovY", 16, 660)
+	loadPanelPos("faceAwayX", "faceAwayY", "_stp_faX", "_stp_faY", 240, 80)
+	loadPanelPos("priorityX", "priorityY", "_stp_priX", "_stp_priY", 300, 80)
+	loadPanelPos("extrasX", "extrasY", "_stp_exX", "_stp_exY", 276, 80)
+	_G.SabcomMinimized = cfg.panelMinimized
+	_G.SabcomSettingsOpen = cfg.settingsOpen
+	_G.SabcomCfgFile = CFG_FILE
+	_G.SabcomCfgDefaults = D
+	do
+		local pri = cfg.priorityItems
+		local out = {}
+		if type(pri) == "table" then
+			for _, n in ipairs(pri) do
+				if type(n) == "string" and n ~= "" then
+					out[#out + 1] = n
+				end
+			end
+		end
+		if #out > 0 then
+			_G._stp_priorityCfg = out
+		end
+	end
+
+	local collect = function()
+		local t = {}
+		for k, secondaryK in pairs(D) do
+			t[k] = secondaryK
+		end
+		t.autoTp = _G.SabcomAutoTP ~= false
+		t.autoSteal = _G.SabcomAutoSteal == true
+		t.stealMode = (type(_G.SabcomStealMode) == "string" and _G.SabcomStealMode) or "priority"
+		t.tpMode = t.stealMode
+		t.tpKey = loadKey(_G._stp_tpKeyName, "T")
+		t.resetKey = loadKey(_G._stp_resetKeyName, "X")
+		t.cloneKey = loadKey(_G._stp_cloneKeyName, "C")
+		t.dropKey = loadKey(_G._stp_dropKeyName, "B")
+		t.floatKey = loadKey(_G._stp_floatKeyName, "Z")
+		t.carpetSpeedKey = loadKey(_G._stp_carpetSpeedKeyName, "Q")
+		t.autoBuyKey = loadKey(_G._stp_autoBuyKeyName, "K")
+		t.autoBuy = _G.SabcomAutoBuy == true
+		t.autoBuyRange = math.clamp(tonumber(_G.SabcomAutoBuyRange) or 17, 5, 50)
+		t.autoBuyGui = _G.SabcomAutoBuyGui == true
+		t.loadOptimizer = _G.SabcomLoadOptimizer == true
+		t.errorFix = _G.SabcomErrorFix == true
+		t.walkSpeedKey = loadKey(_G._stp_walkSpeedKeyName, "V")
+		t.walkSpeed = math.clamp(tonumber(_G.SabcomWalkSpeed) or 16, 16, 100)
+		t.walkSpeedOn = _G.SabcomWalkSpeedOn == true
+		t.walkSpeedGui = _G.SabcomWalkSpeedGui ~= false
+		t.fovOn = _G.SabcomFovOn == true
+		t.fov = math.clamp(tonumber(_G.SabcomFov) or 70, 70, 120)
+		t.fovGui = _G.SabcomFovGui ~= false
+		t.infJumpKey = loadKey(_G._stp_infJumpKeyName, "G")
+		t.infJumpOn = _G.SabcomInfJump == true
+		t.kickKey = loadKey(_G._stp_kickKeyName, "P")
+		t.hideGuiKey = loadKey(_G._stp_hideGuiKeyName, "RightShift")
+		t.resetRepeats = math.max(1, math.floor(tonumber(_G.SabcomResetRepeats) or 1))
+		t.resetDelay = tonumber(_G.SabcomResetDelay) or 0.05
+		t.tpDelay = tonumber(_G._stp_tpDelay) or tonumber(_G.TPDelay) or 0
+		t.tpVelocity = tonumber(_G.TPVelocity) or 400
+		t.climbSpeed = tonumber(_G.SabcomClimb) or 160
+		t.climbSafe = tonumber(_G.SabcomClimbSafe) or 250
+		t.climbFull = _G.SabcomClimbFull == true
+		t.goSpeed = tonumber(_G.SabcomGoSpeed) or tonumber(_G.SabcomBrainrotSpeed) or 200
+		t.closeSpeed = tonumber(_G.SabcomCloseSpeed) or 80
+		t.landingDelay = tonumber(_G.LandingDelay) or 0.35
+		t.postCloneDelay = tonumber(_G.SabcomPostCloneDelay) or 0.1
+		t.autoGrabRadius = math.clamp(tonumber(_G.SabcomAutoGrabRadius) or 50, 10, 150)
+		t.autoGrabRadiusAuto = _G.SabcomAutoGrabRadiusAuto == true
+		t.boostWindow = tonumber(_G.SabcomBoostWindow) or 20
+		t.sideTpRange = tonumber(_G.SabcomSideTPRange) or 100
+		t.preferFrontOnRow = _G.SabcomPreferFrontOnRow ~= false
+		t.directPath = _G.SabcomDirect ~= false
+		t.jumpOnce = _G.SabcomJumpOnce ~= false
+		t.minGen = tonumber(_G.SabcomMinGen) or 0
+		t.carpetTool = (type(_G.SabcomCarpetTool) == "string" and _G.SabcomCarpetTool) or ""
+		t.carpetWaitMs = tonumber(_G.SabcomCarpetWaitMs) or 200
+		t.carpetRelance = _G.SabcomCarpetRelance ~= false
+		t.grappleWaitMs = tonumber(_G.SabcomGrappleWaitMs) or 200
+		t.grappleSettleMs = tonumber(_G.SabcomGrappleSettleMs) or 60
+		t.pingThresh = tonumber(_G.SabcomPingThresh) or 170
+		t.highPingSpeed = tonumber(_G.SabcomHighPingSpeed) or 400
+		t.stallSec = tonumber(_G.SabcomStallSec) or 0.6
+		t.repushAt = tonumber(_G.SabcomRepushAt) or 0.9
+		t.pathCell = tonumber(_G.SabcomPathCell) or 4
+		t.pathRadius = tonumber(_G.SabcomPathRadius) or 2.5
+		t.pathHeight = tonumber(_G.SabcomPathHeight) or 5
+		t.pathPad = tonumber(_G.SabcomPathPad) or 40
+		t.rowBoxX = tonumber(_G.SabcomRowBoxX) or 26
+		t.rowBoxZ = tonumber(_G.SabcomRowBoxZ) or 30
+		t.rowLane = tonumber(_G.SabcomRowLane) or 30
+		t.voidY = tonumber(_G.SabcomVoidY) or -50
+		t.cloneBackoff = tonumber(_G.SabcomCloneBackoff) or 0.5
+		t.frontRunIn = tonumber(_G.SabcomFrontRunIn) or 130
+		t.settleFrames = tonumber(_G.SabcomSettleFrames) or 4
+		t.settleMaxMs = tonumber(_G.SabcomSettleMaxMs) or 250
+		t.stealHz = tonumber(_G.SabcomStealHz) or 0.05
+		t.stealHoldDuration = tonumber(_G.SabcomStealHoldDuration) or 1.3
+		t.antiDieHz = tonumber(_G.SabcomAntiDieHz) or 0.1
+		t.tpHealLock = _G.SabcomTPHealLock == true
+		t.noAnim = _G.SabcomNoAnim ~= false
+		t.hotScanSec = tonumber(_G.SabcomHotScanSec) or 8
+		t.upvalDepth = tonumber(_G.SabcomUpvalDepth) or 128
+		t.uiDelay = tonumber(_G.SabcomUiDelay) or 0
+		t.seqQuiet = _G.SabcomSeqQuiet == true
+		t.grappleQuiet = _G.SabcomGrappleQuiet == true
+		t.strictSweep = _G.SabcomStrictSweep ~= false
+		t.approachFloor2FromFloor1 = _G.ApproachFloor2FromFloor1 == true
+		local px = tonumber(_G._stp_panelX) or 24
+		local py = tonumber(_G._stp_panelY) or 180
+		if px < 8 or py < 12 or px > 2400 or py > 1400 then
+			px, py = 24, 180
+		end
+		t.panelX = px
+		t.panelY = py
+		t.panelMinimized = _G.SabcomMinimized == true
+		t.settingsOpen = _G.SabcomSettingsOpen == true
+		do
+			local sx = tonumber(_G._stp_stealX) or 16
+			local sy = tonumber(_G._stp_stealY) or 390
+			if sx < -400 or sy < -200 or sx > 2400 or sy > 1400 then
+				sx, sy = 16, 220
+			end
+			t.stealTargetX = sx
+			t.stealTargetY = sy
+		end
+		local function savePanelPos(gX, gY, cfgKeyX, cfgKeyY, defX, defY)
+			local x = tonumber(_G[gX]) or defX
+			local y = tonumber(_G[gY]) or de
